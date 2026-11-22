@@ -15,6 +15,11 @@ ROLE_MAP = {
     Domain.MENTAL_HEALTH: MENTAL_HEALTH_ROLES,
 }
 
+GENERIC_REWRITER_DESCRIPTION = (
+    "You are a question editor. Revise the patient's question for clarity "
+    "while preserving its original meaning."
+)
+
 
 def get_roles_for_domain(
     domain: Domain,
@@ -35,9 +40,22 @@ def get_roles_for_domain(
 def create_agents_for_domain(
     domain: Domain,
     llm: LLMClient,
+    role_free: bool = False,
 ) -> list[Agent]:
 
     roles = get_roles_for_domain(domain)
+
+    if role_free:
+        # Retain the domain-specific panel size, but remove specialist identities
+        # and expertise descriptions. Every worker gets the same generic role.
+        return [
+            Agent(
+                name=f"Rewriter {index}",
+                role_description=GENERIC_REWRITER_DESCRIPTION,
+                llm=llm,
+            )
+            for index in range(1, len(roles) + 1)
+        ]
 
     agents = [
         Agent(

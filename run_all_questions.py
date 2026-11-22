@@ -71,6 +71,7 @@ def get_git_commit_hash() -> str:
 def save_results(
     output_path: Path,
     rows: list[dict],
+    role_free: bool = False,
 ):
     """
     Save the current experiment results to Excel.
@@ -109,6 +110,10 @@ def save_results(
 
     worksheet.append(headers)
 
+    if role_free:
+        worksheet.cell(row=1, column=20, value="Agent Mode")
+        worksheet.cell(row=1, column=21, value="Agent Count")
+
     for row in rows:
         worksheet.append(
             [
@@ -134,6 +139,10 @@ def save_results(
             ]
         )
 
+        if role_free:
+            worksheet.cell(row=worksheet.max_row, column=20, value="role_free")
+            worksheet.cell(row=worksheet.max_row, column=21, value=row["agent_count"])
+
     workbook.save(output_path)
 
 
@@ -142,11 +151,17 @@ def run_pipeline(
     topology_name: str,
     limit: int | None = None,
     question_ids: list[int] | None = None,
+    role_free: bool = False,
 ):
     """
     Run the selected multi-agent topology
     over the selected question set.
     """
+
+    if role_free and topology_name == "single_agent":
+        raise ValueError("--role-free is an ensemble control; choose a multi-agent topology.")
+
+    condition_name = f"{topology_name}_role_free" if role_free else topology_name
 
     # --------------------------------------------------
     # Load questions
@@ -166,6 +181,9 @@ def run_pipeline(
 
     if limit is not None:
         questions = questions[:limit]
+
+    if not questions:
+        raise ValueError("No questions selected; check --ids and --limit.")
 
     # --------------------------------------------------
     # Create results directory
@@ -207,7 +225,7 @@ def run_pipeline(
 
     experiment_id = (
         f"{literacy_level.value.lower().replace(' ', '_')}__"
-        f"{topology_name}__"
+        f"{condition_name}__"
         f"{llm_provider}__"
         f"{safe_filename_component(llm_model)}__"
         f"{run_id}"
@@ -248,7 +266,7 @@ def run_pipeline(
         RESULTS_DIR
     / (
         f"{level_name}__"
-        f"{topology_name}__"
+        f"{condition_name}__"
         f"{provider_name}__"
         f"{model_name}__"
         f"{run_id}"
@@ -269,6 +287,7 @@ def run_pipeline(
 
     print(f"Literacy level: {literacy_level.value}")
     print(f"Topology: {topology_name}")
+    print(f"Agent mode: {'role_free' if role_free else 'clinical_roles'}")
     print(f"LLM provider: {llm_provider}")
     print(f"LLM model: {llm_model}")
     print(f"Git commit: {git_commit}")
@@ -301,6 +320,7 @@ def run_pipeline(
         agents = create_agents_for_domain(
             domain=question.domain,
             llm=llm,
+            role_free=role_free,
         )
 
         # Create requested communication topology.
@@ -474,6 +494,7 @@ def run_pipeline(
                 ensure_ascii=False,
             ),
             "llm_calls": llm_calls,
+            "agent_count": len(agents),
         }
 
         results.append(result_row)
@@ -482,6 +503,7 @@ def run_pipeline(
         save_results(
             output_path,
             results,
+            role_free=role_free,
         )
 
         print(
@@ -500,7 +522,7 @@ def run_pipeline(
 
     print()
     print("=" * 70)
-    print("RUN COMPLETE")
+    print("RUN COMPLETE" if len(results) == len(questions) else "RUN INCOMPLETE")
     print("=" * 70)
 
     print(
@@ -510,6 +532,10 @@ def run_pipeline(
 
     print("Results saved to:")
     print(output_path)
+
+    # A failed question may leave a partial workbook. Propagate completion status
+    # so batch commands can stop instead of silently accepting a partial run.
+    return len(results) == len(questions)
 
 
 def main():
@@ -546,6 +572,12 @@ def main():
     )
 
     parser.add_argument(
+        "--role-free",
+        action="store_true",
+        help="Replace specialist roles with generic rewriters; retain panel size and topology.",
+    )
+
+    parser.add_argument(
         "--ids",
         type=int,
         nargs="+",
@@ -555,16 +587,25 @@ def main():
 
     args = parser.parse_args()
 
+    if args.role_free and args.topology == "single_agent":
+        parser.error("--role-free requires a multi-agent topology")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
+
     literacy_level = (
         LITERACY_ARGUMENTS[args.level]
     )
 
-    run_pipeline(
+    completed = run_pipeline(
         literacy_level=literacy_level,
         topology_name=args.topology,
         limit=args.limit,
         question_ids=args.ids,
+        role_free=args.role_free,
     )
+
+    if not completed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
